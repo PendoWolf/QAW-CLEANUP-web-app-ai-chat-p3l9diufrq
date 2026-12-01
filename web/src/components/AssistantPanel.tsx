@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { sendAssistantMessage, type ChatMessage } from "../api/assistant";
+import { ApiError } from "../api/client";
+import { trackEvent } from "../analytics/pendo";
 
 const SUGGESTED_PROMPTS = [
   "Suggest a 3-day itinerary for my next trip",
@@ -23,7 +25,7 @@ export function AssistantPanel({ onClose }: { onClose: () => void }) {
   const [thinking, setThinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const send = async (text: string) => {
+  const send = async (text: string, promptSource: "typed" | "suggested") => {
     const prompt = text.trim();
     if (prompt === "" || thinking) return;
     const userMessage: ChatMessage = { id: crypto.randomUUID(), role: "user", content: prompt };
@@ -32,11 +34,35 @@ export function AssistantPanel({ onClose }: { onClose: () => void }) {
     setDraft("");
     setError(null);
     setThinking(true);
+    // Properties shared by the success and failure versions of assistant_reply_received.
+    // The typed prompt's text isn't sent, only its length.
+    const replyContext = {
+      conversationId,
+      promptSource,
+      suggestedPrompt: promptSource === "suggested" ? prompt : null,
+      promptLength: prompt.length,
+    };
     try {
       const reply = await sendAssistantMessage(conversationId, conversation);
       setMessages((current) => [...current, reply.message]);
+      // The AI assistant answered the prompt.
+      trackEvent("assistant_reply_received", {
+        ...replyContext,
+        messageCount: conversation.length + 1,
+        replyLength: reply.message.content.length,
+        outcome: "replied",
+        errorStatus: null,
+      });
     } catch (e) {
       setError((e as Error).message);
+      // The request to the AI assistant failed, so there's no reply.
+      trackEvent("assistant_reply_received", {
+        ...replyContext,
+        messageCount: conversation.length,
+        replyLength: 0,
+        outcome: "failed",
+        errorStatus: e instanceof ApiError ? e.status : null,
+      });
     } finally {
       setThinking(false);
     }
@@ -44,7 +70,7 @@ export function AssistantPanel({ onClose }: { onClose: () => void }) {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void send(draft);
+    void send(draft, "typed");
   };
 
   const startNewChat = () => {
@@ -73,7 +99,7 @@ export function AssistantPanel({ onClose }: { onClose: () => void }) {
             Ask me anything about planning a trip.
             <div className="suggestions">
               {SUGGESTED_PROMPTS.map((prompt) => (
-                <button key={prompt} type="button" className="secondary" onClick={() => void send(prompt)}>
+                <button key={prompt} type="button" className="secondary" onClick={() => void send(prompt, "suggested")}>
                   {prompt}
                 </button>
               ))}
